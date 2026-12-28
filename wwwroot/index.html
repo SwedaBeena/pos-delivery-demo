@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>POS delivery wizard · concept demo</title>
+<style>
+:root{--ink:#142737;--teal:#149c7d;--mint:#e3f5ee;--line:#d9e3e6;--muted:#536777}
+*{box-sizing:border-box}body{margin:0;font:15px/1.55 system-ui,Segoe UI,sans-serif;color:var(--ink);background:#f6faf9;padding:26px}
+.wrap{max-width:720px;margin:auto}
+h1{font-size:1.5rem;margin:0 0 6px}p.lead{color:var(--muted);margin:0 0 20px}
+.card{background:#fff;border:1px solid var(--line);border-radius:12px;padding:20px;margin-bottom:16px;box-shadow:0 8px 22px #0b21301a}
+h2{font-size:1.02rem;margin:0 0 12px}
+label{display:block;font-size:.82rem;font-weight:600;color:var(--muted);margin-bottom:12px}
+input{width:100%;padding:10px;border:1px solid #b9c9c6;border-radius:8px;font:inherit;margin-top:4px}
+button{padding:10px 18px;border:0;border-radius:8px;background:var(--teal);color:#fff;font-weight:700;cursor:pointer}
+button.ghost{background:#fff;color:var(--teal);border:1px solid var(--teal)}
+.steps{display:flex;gap:6px;margin-bottom:16px}
+.steps span{flex:1;text-align:center;font-size:.74rem;font-weight:700;padding:6px 0;border-radius:14px;background:#e8f0ee;color:var(--muted)}
+.steps .on{background:var(--teal);color:#fff}
+.docs{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+.doc{border:1px dashed #9fc3ba;border-radius:10px;padding:16px 10px;text-align:center;background:#fbfefd;cursor:pointer}
+.doc b{display:block;font-size:.86rem}.doc span{font-size:.74rem;color:var(--muted)}
+.doc.done{border-style:solid;background:var(--mint)}
+.doc.done span{color:#106b53;font-weight:700}
+canvas{width:100%;height:150px;border:1px dashed #9fc3ba;border-radius:10px;background:#fff;display:block}
+.nav{display:flex;justify-content:space-between;margin-top:14px}
+.note{font-size:.84rem;color:var(--muted);margin:10px 0 0}
+.result{background:var(--mint);border:1px solid #9ed3c2;border-radius:12px;padding:18px;text-align:center}
+.result b{font-size:1.1rem}
+.ref{font:700 1.02rem/1.4 monospace;color:#106b53;margin:8px 0}
+table{width:100%;border-collapse:collapse;font-size:.86rem}
+th,td{text-align:left;padding:8px 6px;border-bottom:1px solid var(--line)}
+.badge{float:right;font-size:.7rem;background:var(--mint);color:#106b53;padding:4px 10px;border-radius:14px;font-weight:700}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>POS delivery wizard <span class="badge">concept demo · fictional data</span></h1>
+  <p class="lead">Deliver a terminal: verify the serial, capture the receiver and documents, take a signature, submit. Retry the same send to see the idempotent reference in action.</p>
+
+  <div class="card" id="wizard">
+    <div class="steps" id="steps"><span class="on">Verify</span><span>Receiver</span><span>Documents</span><span>Signature</span><span>Review</span></div>
+
+    <div data-step="0"><p class="note">Merchant: <strong id="merchant"></strong> · terminal S/N <strong id="serial-label"></strong></p>
+      <label>Serial number on the terminal<input id="serial" maxlength="12" placeholder="Type the printed serial"></label></div>
+
+    <div data-step="1" hidden>
+      <label>Receiver full name<input id="name" maxlength="40" placeholder="e.g. Dana Harper"></label>
+      <label>Receiver ID number (11 digits)<input id="qid" maxlength="11" inputmode="numeric" placeholder="00000000000"></label>
+      <label>Mobile<input id="mobile" maxlength="15" inputmode="tel" placeholder="50000000"></label></div>
+
+    <div data-step="2" hidden>
+      <div class="docs">
+        <div class="doc" data-doc="ID front"><b>ID front</b><span>Click to capture</span></div>
+        <div class="doc" data-doc="ID back"><b>ID back</b><span>Click to capture</span></div>
+        <div class="doc" data-doc="Shop photo"><b>Shop photo</b><span>Click to capture</span></div>
+      </div>
+      <p class="note">Captures are simulated — nothing is uploaded or stored.</p></div>
+
+    <div data-step="3" hidden>
+      <canvas id="sign" width="640" height="150" aria-label="Signature area"></canvas>
+      <button class="ghost" id="clear-sign" style="margin-top:8px">Clear signature</button></div>
+
+    <div data-step="4" hidden><ul id="review" class="note" style="list-style:none;padding:0"></ul></div>
+
+    <div class="nav">
+      <button class="ghost" id="back" hidden>Back</button>
+      <button id="next">Next</button>
+    </div>
+    <p class="note" id="note" aria-live="polite">Step 1 of 5 — verify the serial number.</p>
+  </div>
+
+  <div class="card result" id="done" hidden>
+    <b>Delivery completed</b>
+    <p class="ref" id="ref"></p>
+    <p class="note" id="done-note"></p>
+    <button class="ghost" id="retry">Retry the same send (idempotency)</button>
+    <button class="ghost" id="restart" style="margin-left:6px">New delivery</button>
+  </div>
+
+  <div class="card">
+    <h2>Recorded deliveries</h2>
+    <table><thead><tr><th>Reference</th><th>TID</th><th>Delivered at</th></tr></thead><tbody id="rows"></tbody></table>
+  </div>
+</div>
+<script>
+const $=id=>document.getElementById(id);
+let step=0,assignment=null,docs=[],signed=false,lastBody=null;
+async function load(){
+  assignment=await (await fetch("/api/assignment")).json();
+  $("merchant").textContent=assignment.merchantName+" · "+assignment.city;
+  $("serial-label").textContent=assignment.serialNo;
+  const list=await (await fetch("/api/deliveries")).json();
+  $("rows").replaceChildren();
+  if(!list.length){$("rows").insertAdjacentHTML("beforeend",'<tr><td colspan="3">Nothing delivered yet.</td></tr>')}
+  list.forEach(d=>$("rows").insertAdjacentHTML("beforeend",`<tr><td>${d.reference}</td><td>${d.tid}</td><td>${d.deliveredAt}</td></tr>`));
+}
+function show(n){
+  step=n;
+  document.querySelectorAll("[data-step]").forEach(el=>el.hidden=+el.dataset.step!==n);
+  $("steps").querySelectorAll("span").forEach((el,i)=>el.classList.toggle("on",i<=n));
+  $("back").hidden=n===0;
+  $("next").textContent=n===4?"Submit delivery":"Next";
+  $("note").textContent=`Step ${n+1} of 5 — ${["verify the serial number","receiver details","documents","signature","review and submit"][n]}`;
+}
+$("next").onclick=()=>{
+  if(step===0){
+    if($("serial").value.trim().toUpperCase()!==assignment.serialNo.toUpperCase()){
+      $("note").textContent="Serial number does not match the terminal assigned in the system.";return}
+  }
+  if(step===1){
+    if($("name").value.trim().length<2||!/^\d{11}$/.test($("qid").value)||!/^\d{8,15}$/.test($("mobile").value)){
+      $("note").textContent="Receiver name, 11-digit ID and 8-15 digit mobile are required.";return}
+  }
+  if(step===2){
+    if(!docs.includes("ID front")||!docs.includes("ID back")){
+      $("note").textContent="ID front and back are required.";return}
+  }
+  if(step===3){
+    if(!signed){$("note").textContent="The receiver must sign.";return}
+  }
+  if(step===4){submit();return}
+  show(step+1);
+};
+$("back").onclick=()=>show(step-1);
+document.querySelectorAll(".doc").forEach(d=>d.onclick=()=>{
+  d.classList.toggle("done");
+  const name=d.dataset.doc,on=d.classList.contains("done");
+  d.querySelector("span").textContent=on?"Captured":"Click to capture";
+  docs=on?[...new Set([...docs,name])]:docs.filter(x=>x!==name);
+});
+// signature pad
+const cv=$("sign"),ctx=cv.getContext("2d");let drawing=false;
+ctx.lineWidth=2.4;ctx.lineCap="round";ctx.strokeStyle="#142737";
+const pos=e=>{const r=cv.getBoundingClientRect();return{x:(e.clientX-r.left)*cv.width/r.width,y:(e.clientY-r.top)*cv.height/r.height}};
+cv.onpointerdown=e=>{drawing=true;cv.setPointerCapture(e.pointerId);const p=pos(e);ctx.beginPath();ctx.moveTo(p.x,p.y)};
+cv.onpointermove=e=>{if(!drawing)return;const p=pos(e);ctx.lineTo(p.x,p.y);ctx.stroke()};
+cv.onpointerup=()=>{drawing=false;signed=true};
+$("clear-sign").onclick=()=>{ctx.clearRect(0,0,cv.width,cv.height);signed=false};
+function review(){
+  $("review").replaceChildren();
+  const rows=[["Terminal",assignment.tid+" · S/N "+$("serial").value],["Merchant",assignment.merchantName],
+    ["Receiver",$("name").value],["Receiver ID",$("qid").value],["Mobile",$("mobile").value],
+    ["Documents",docs.join(", ")],["Signature",signed?"signed":""]];
+  rows.forEach(([k,v])=>$("review").insertAdjacentHTML("beforeend",`<li><b>${k}:</b> ${v}</li>`));
+}
+async function submit(body){
+  const ref="DLV-"+new Date().toISOString().slice(0,10).replace(/-/g,"")+"-"+Math.random().toString(36).slice(2,6).toUpperCase();
+  lastBody={reference:ref,tid:assignment.tid,serialNo:$("serial").value.trim(),receiverName:$("name").value.trim(),
+    receiverQid:$("qid").value,receiverMobile:$("mobile").value,documents:docs,signed,
+    latitude:25.32,longitude:55.4};
+  await send(lastBody);
+}
+async function send(body){
+  const res=await fetch("/api/deliveries",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+  const j=await res.json();
+  if(!res.ok){$("note").textContent=(j.errors||[]).join(" · ");return}
+  $("wizard").hidden=true;$("done").hidden=false;
+  $("ref").textContent=j.reference;
+  $("done-note").textContent=j.message==="Delivery recorded"
+    ?`${j.reference} recorded at ${j.deliveredAt}. Retrying the same reference returns this result instead of a second delivery.`
+    :j.message+" — no duplicate was created.";
+  load();
+}
+$("retry").onclick=async()=>{if(lastBody)await send(lastBody)};
+$("restart").onclick=()=>location.reload();
+new MutationObserver(review).observe($("review"),{childList:false});
+show(0);load();
+const origNext=$("next").onclick;
+$("next").onclick=()=>{if(step===4)review();origNext()};
+</script>
+</body>
+</html>
